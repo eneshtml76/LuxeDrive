@@ -9,8 +9,9 @@ interface Vehicle {
   year: number;
   priceText: string;
   mileageText: string;
-  status: "Vitrinde" | "Opsiyonlu" | "Satıldı";
+  status: "Available" | "Reserved" | "Sold";
   tagline: string;
+  specsSummary: string;
   remainingOptionSeconds: number;
 }
 
@@ -29,7 +30,7 @@ export default function HomePage() {
   const [loading, setLoading] = useState<boolean>(true);
   const [submittingOption, setSubmittingOption] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
-  const [selectedFilter, setSelectedFilter] = useState<"Tümü" | "Vitrinde" | "Opsiyonlu">("Tümü");
+  const [selectedFilter, setSelectedFilter] = useState<"All" | "Available" | "Reserved">("All");
 
   // Fetch initial showcase inventory from the .NET API on mount
   useEffect(() => {
@@ -60,7 +61,7 @@ export default function HomePage() {
     const timer = window.setInterval(() => {
       setVehicles((prev) =>
         prev.map((item) => {
-          if (item.status !== "Opsiyonlu" || item.remainingOptionSeconds <= 0) {
+          if (item.status !== "Reserved" || item.remainingOptionSeconds <= 0) {
             return item;
           }
 
@@ -68,7 +69,7 @@ export default function HomePage() {
           if (nextSeconds <= 0) {
             return {
               ...item,
-              status: "Vitrinde",
+              status: "Available",
               remainingOptionSeconds: 0,
             };
           }
@@ -92,19 +93,19 @@ export default function HomePage() {
         method: "POST",
       });
       if (!response.ok) {
-        throw new Error("Could not place 15-minute option lock.");
+        throw new Error("Could not place 15-minute option hold.");
       }
       const updated: Vehicle = await response.json();
       setVehicles((prev) => prev.map((v) => (v.id === updated.id ? updated : v)));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Option action failed.");
+      setError(err instanceof Error ? err.message : "Option hold failed.");
     } finally {
       setSubmittingOption(false);
     }
   }
 
   const filteredVehicles = vehicles.filter((v) => {
-    if (selectedFilter === "Tümü") return true;
+    if (selectedFilter === "All") return true;
     return v.status === selectedFilter;
   });
 
@@ -117,15 +118,15 @@ export default function HomePage() {
         <header className="flex flex-col md:flex-row md:items-end justify-between gap-6 border-b border-neutral-800 pb-8">
           <div>
             <p className="text-xs uppercase tracking-[0.3em] text-amber-400">
-              Özel Koleksiyon & Galeri • v0.2.0
+              Private Collection & Showroom • v0.3.0
             </p>
             <h1 className="text-3xl md:text-5xl font-semibold mt-2">
-              LuxeDrive Vitrin
+              LuxeDrive Showcase
             </h1>
           </div>
 
           <div className="flex gap-2">
-            {(["Tümü", "Vitrinde", "Opsiyonlu"] as const).map((filter) => (
+            {(["All", "Available", "Reserved"] as const).map((filter) => (
               <button
                 key={filter}
                 onClick={() => setSelectedFilter(filter)}
@@ -142,12 +143,12 @@ export default function HomePage() {
         </header>
 
         {loading && (
-          <p className="text-neutral-400 mt-10">Araçlar C# API üzerinden yükleniyor...</p>
+          <p className="text-neutral-400 mt-10">Loading inventory from ASP.NET Core API...</p>
         )}
 
         {error && (
           <div className="mt-10 rounded-xl border border-red-500/40 bg-red-500/10 p-4 text-sm text-red-200">
-            Bağlantı / işlem hatası: {error}
+            Connection / Action Error: {error}
           </div>
         )}
 
@@ -172,13 +173,13 @@ export default function HomePage() {
                         <span>{vehicle.year} • {vehicle.mileageText}</span>
                         <span
                           className={`px-2.5 py-1 rounded-full font-medium ${
-                            vehicle.status === "Vitrinde"
+                            vehicle.status === "Available"
                               ? "bg-emerald-500/15 text-emerald-300"
                               : "bg-amber-500/15 text-amber-300"
                           }`}
                         >
-                          {vehicle.status === "Opsiyonlu"
-                            ? `Opsiyonlu (${formatCountdown(vehicle.remainingOptionSeconds)})`
+                          {vehicle.status === "Reserved"
+                            ? `Reserved (${formatCountdown(vehicle.remainingOptionSeconds)})`
                             : vehicle.status}
                         </span>
                       </div>
@@ -196,7 +197,7 @@ export default function HomePage() {
                       <span className="text-lg font-semibold text-amber-400">
                         {vehicle.priceText}
                       </span>
-                      <span className="text-xs text-amber-300/90">İncele →</span>
+                      <span className="text-xs text-amber-300/90">Inspect →</span>
                     </div>
                   </article>
                 );
@@ -207,7 +208,7 @@ export default function HomePage() {
               {activeVehicle ? (
                 <div>
                   <p className="text-xs uppercase tracking-[0.2em] text-amber-400">
-                    Araç Detayı & Opsiyon
+                    Vehicle Dossier & Hold
                   </p>
                   <h3 className="text-2xl font-semibold mt-2">
                     {activeVehicle.brand} {activeVehicle.model}
@@ -216,22 +217,26 @@ export default function HomePage() {
                     {activeVehicle.year} Model • {activeVehicle.mileageText}
                   </p>
 
-                  <p className="text-sm text-neutral-300 mt-4 leading-relaxed">
+                  <p className="text-xs font-medium text-neutral-300 mt-4 bg-neutral-950 border border-neutral-800 rounded-lg px-3 py-2">
+                    {activeVehicle.specsSummary}
+                  </p>
+
+                  <p className="text-sm text-neutral-400 mt-4 leading-relaxed">
                     {activeVehicle.tagline}
                   </p>
 
                   <div className="mt-6 rounded-xl bg-neutral-950 border border-neutral-800 p-4">
                     <div className="flex items-center justify-between text-sm">
-                      <span className="text-neutral-400">Liste Fiyatı</span>
+                      <span className="text-neutral-400">Asking Price</span>
                       <span className="font-semibold text-amber-400">{activeVehicle.priceText}</span>
                     </div>
                     <div className="flex items-center justify-between text-sm mt-2">
-                      <span className="text-neutral-400">Güncel Durum</span>
+                      <span className="text-neutral-400">Showroom Status</span>
                       <span className="font-medium text-neutral-100">{activeVehicle.status}</span>
                     </div>
-                    {activeVehicle.status === "Opsiyonlu" && (
+                    {activeVehicle.status === "Reserved" && (
                       <div className="flex items-center justify-between text-sm mt-2 pt-2 border-t border-neutral-800">
-                        <span className="text-amber-300">Opsiyon Kalan Süre</span>
+                        <span className="text-amber-300">Hold Expires In</span>
                         <span className="font-mono font-semibold text-amber-400">
                           {formatCountdown(activeVehicle.remainingOptionSeconds)}
                         </span>
@@ -241,19 +246,19 @@ export default function HomePage() {
 
                   <button
                     type="button"
-                    disabled={submittingOption || activeVehicle.status !== "Vitrinde"}
+                    disabled={submittingOption || activeVehicle.status !== "Available"}
                     onClick={() => handleLockOption(activeVehicle.id)}
                     className="w-full mt-6 py-3 px-4 rounded-xl font-medium text-sm transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed bg-amber-400 text-neutral-950 hover:bg-amber-300"
                   >
-                    {activeVehicle.status === "Opsiyonlu"
-                      ? `Opsiyon Aktif (${formatCountdown(activeVehicle.remainingOptionSeconds)})`
+                    {activeVehicle.status === "Reserved"
+                      ? `Hold Active (${formatCountdown(activeVehicle.remainingOptionSeconds)})`
                       : submittingOption
-                      ? "Opsiyon Kaydediliyor..."
-                      : "15 Dakika Opsiyonla"}
+                      ? "Placing Hold..."
+                      : "Place 15-Min Option Hold"}
                   </button>
                 </div>
               ) : (
-                <p className="text-sm text-neutral-400">Gösterilecek araç seçilmedi.</p>
+                <p className="text-sm text-neutral-400">No vehicle selected.</p>
               )}
             </aside>
           </div>

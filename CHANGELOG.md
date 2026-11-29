@@ -1,3 +1,9 @@
+## [v0.3.0] - 2026-11-29
+### Added
+- **SQLite & Entity Framework Core Persistence:** Added `Models/Vehicle.cs` and `Data/AppDbContext.cs` with `luxedrive.db` initialization and seed inventory so 15-minute option locks persist across server restarts.
+- **English Showroom & Dossier UI:** Localized the storefront, status badges (`Available`, `Reserved`), and vehicle 
+specifications panel into English.
+
 ## [v0.2.0] - 2026-11-29
 ### Added
 - **Vehicle Detail Panel:** Added interactive selection to inspect vehicle specifications, pricing, and live status.

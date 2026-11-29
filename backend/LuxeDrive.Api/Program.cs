@@ -1,6 +1,12 @@
-using System.Collections.Concurrent;
+using LuxeDrive.Api.Data;
+using LuxeDrive.Api.Models;
+using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
+
+// Configure SQLite persistence via Entity Framework Core
+builder.Services.AddDbContext<AppDbContext>(options =>
+    options.UseSqlite("Data Source=luxedrive.db"));
 
 // Allow the Next.js development origin to query the API from the browser
 builder.Services.AddCors(options =>
@@ -17,106 +23,133 @@ var app = builder.Build();
 
 app.UseCors("AllowFrontend");
 
-// Temporary in-memory store until PostgreSQL persistence is introduced
-var vehicles = new ConcurrentDictionary<int, VehicleRecord>(
-    new[]
-    {
-        new KeyValuePair<int, VehicleRecord>(1, new VehicleRecord(
-            1, "Porsche", "911 GT3 Touring", 2024, "18.750.000 TL", "2.400 km",
-            "Vitrinde", "Manuel şanzıman, karbon seramik fren, tek sahip.", null)),
-        new KeyValuePair<int, VehicleRecord>(2, new VehicleRecord(
-            2, "Mercedes-AMG", "G 63 Manufaktur", 2025, "24.200.000 TL", "850 km",
-            "Vitrinde", "Özel mat lak, nappa deri iç mekân, yetkili servis kayıtlı.", null)),
-        new KeyValuePair<int, VehicleRecord>(3, new VehicleRecord(
-            3, "Aston Martin", "Vantage V8", 2023, "15.900.000 TL", "6.100 km",
-            "Vitrinde", "Ekspertiz raporu tam, koleksiyon kondisyonunda.", null))
-    });
-
-// Recompute expired 15-minute option locks on read so state stays consistent
-List<VehicleDto> GetNormalizedVehicles()
+// Initialize database schema and seed initial luxury showcase inventory if empty
+using (var scope = app.Services.CreateScope())
 {
-    var now = DateTimeOffset.UtcNow;
+    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+    db.Database.EnsureCreated();
 
-    return vehicles.Values
-        .OrderBy(v => v.Id)
-        .Select(v =>
-        {
-            if (v.Status == "Opsiyonlu" && v.OptionExpiresAtUtc.HasValue && v.OptionExpiresAtUtc.Value <= now)
+    if (!db.Vehicles.Any())
+    {
+        db.Vehicles.AddRange(
+            new Vehicle
             {
-                var released = v with { Status = "Vitrinde", OptionExpiresAtUtc = null };
-                vehicles[v.Id] = released;
-                return ToDto(released, now);
+                Brand = "Porsche",
+                Model = "911 GT3 Touring",
+                Year = 2024,
+                PriceText = "$285,000",
+                MileageText = "1,490 mi",
+                Status = "Available",
+                Tagline = "6-speed GT sport manual, carbon-ceramic brakes, single collector owner.",
+                SpecsSummary = "4.0L Naturally Aspirated Flat-6 • 502 hp • Rear-Wheel Drive"
+            },
+            new Vehicle
+            {
+                Brand = "Mercedes-AMG",
+                Model = "G 63 Manufaktur",
+                Year = 2025,
+                PriceText = "$248,500",
+                MileageText = "530 mi",
+                Status = "Available",
+                Tagline = "Bespoke matte finish, full Nappa leather interior, documented dealer service.",
+                SpecsSummary = "4.0L V8 Biturbo • 577 hp • AMG Performance 4MATIC"
+            },
+            new Vehicle
+            {
+                Brand = "Aston Martin",
+                Model = "Vantage V8",
+                Year = 2023,
+                PriceText = "$174,900",
+                MileageText = "3,790 mi",
+                Status = "Available",
+                Tagline = "Full multi-point inspection report, concours-grade collector condition.",
+                SpecsSummary = "4.0L Twin-Turbo V8 • 503 hp • 8-Speed ZF Automatic"
             }
-
-            return ToDto(v, now);
-        })
-        .ToList();
+        );
+        db.SaveChanges();
+    }
 }
 
-static VehicleDto ToDto(VehicleRecord record, DateTimeOffset now)
+static VehicleDto ToDto(Vehicle entity, DateTime nowUtc)
 {
-    var remainingSeconds = record.Status == "Opsiyonlu" && record.OptionExpiresAtUtc.HasValue
-        ? Math.Max(0, (int)(record.OptionExpiresAtUtc.Value - now).TotalSeconds)
+    var remainingSeconds = entity.Status == "Reserved" && entity.OptionExpiresAtUtc.HasValue
+        ? Math.Max(0, (int)(entity.OptionExpiresAtUtc.Value - nowUtc).TotalSeconds)
         : 0;
 
     return new VehicleDto(
-        record.Id,
-        record.Brand,
-        record.Model,
-        record.Year,
-        record.PriceText,
-        record.MileageText,
-        record.Status,
-        record.Tagline,
+        entity.Id,
+        entity.Brand,
+        entity.Model,
+        entity.Year,
+        entity.PriceText,
+        entity.MileageText,
+        entity.Status,
+        entity.Tagline,
+        entity.SpecsSummary,
         remainingSeconds
     );
 }
 
-app.MapGet("/api/vehicles", () => Results.Ok(GetNormalizedVehicles()));
-
-app.MapPost("/api/vehicles/{id:int}/option", (int id) =>
+// Normalize expired 15-minute holds before returning inventory
+async Task<List<VehicleDto>> GetNormalizedVehiclesAsync(AppDbContext db)
 {
-    var now = DateTimeOffset.UtcNow;
-    GetNormalizedVehicles();
+    var nowUtc = DateTime.UtcNow;
+    var entities = await db.Vehicles.OrderBy(v => v.Id).ToListAsync();
+    var hasChanges = false;
 
-    if (!vehicles.TryGetValue(id, out var current))
+    foreach (var v in entities)
+    {
+        if (v.Status == "Reserved" && v.OptionExpiresAtUtc.HasValue && v.OptionExpiresAtUtc.Value <= nowUtc)
+        {
+            v.Status = "Available";
+            v.OptionExpiresAtUtc = null;
+            hasChanges = true;
+        }
+    }
+
+    if (hasChanges)
+    {
+        await db.SaveChangesAsync();
+    }
+
+    return entities.Select(v => ToDto(v, nowUtc)).ToList();
+}
+
+app.MapGet("/api/vehicles", async (AppDbContext db) =>
+{
+    var list = await GetNormalizedVehiclesAsync(db);
+    return Results.Ok(list);
+});
+
+app.MapPost("/api/vehicles/{id:int}/option", async (int id, AppDbContext db) =>
+{
+    await GetNormalizedVehiclesAsync(db);
+
+    var entity = await db.Vehicles.FindAsync(id);
+    if (entity is null)
     {
         return Results.NotFound(new { message = "Vehicle not found." });
     }
 
-    if (current.Status == "Opsiyonlu")
+    if (entity.Status == "Reserved")
     {
-        return Results.Conflict(new { message = "Vehicle is already under an active 15-minute option lock." });
+        return Results.Conflict(new { message = "Vehicle is already under an active 15-minute hold." });
     }
 
-    if (current.Status == "Satıldı")
+    if (entity.Status == "Sold")
     {
-        return Results.BadRequest(new { message = "Sold vehicles cannot be optioned." });
+        return Results.BadRequest(new { message = "Sold vehicles cannot be reserved." });
     }
 
-    var locked = current with
-    {
-        Status = "Opsiyonlu",
-        OptionExpiresAtUtc = now.AddMinutes(15)
-    };
+    var nowUtc = DateTime.UtcNow;
+    entity.Status = "Reserved";
+    entity.OptionExpiresAtUtc = nowUtc.AddMinutes(15);
 
-    vehicles[id] = locked;
-    return Results.Ok(ToDto(locked, now));
+    await db.SaveChangesAsync();
+    return Results.Ok(ToDto(entity, nowUtc));
 });
 
 app.Run();
-
-record VehicleRecord(
-    int Id,
-    string Brand,
-    string Model,
-    int Year,
-    string PriceText,
-    string MileageText,
-    string Status,
-    string Tagline,
-    DateTimeOffset? OptionExpiresAtUtc
-);
 
 record VehicleDto(
     int Id,
@@ -127,5 +160,6 @@ record VehicleDto(
     string MileageText,
     string Status,
     string Tagline,
+    string SpecsSummary,
     int RemainingOptionSeconds
 );

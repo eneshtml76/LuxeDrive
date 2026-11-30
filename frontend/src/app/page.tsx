@@ -15,6 +15,15 @@ interface Vehicle {
   remainingOptionSeconds: number;
 }
 
+interface Appointment {
+  id: number;
+  vehicleId: number;
+  clientName: string;
+  clientEmail: string;
+  preferredSlotUtc: string;
+  status: "Pending" | "Confirmed";
+}
+
 const API_BASE_URL = "http://localhost:5299";
 
 function formatCountdown(totalSeconds: number): string {
@@ -31,6 +40,13 @@ export default function HomePage() {
   const [submittingOption, setSubmittingOption] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedFilter, setSelectedFilter] = useState<"All" | "Available" | "Reserved">("All");
+
+  const [appointments, setAppointments] = useState<Appointment[]>([]);
+  const [clientName, setClientName] = useState<string>("");
+  const [clientEmail, setClientEmail] = useState<string>("");
+  const [preferredSlot, setPreferredSlot] = useState<string>("");
+  const [bookingLoading, setBookingLoading] = useState<boolean>(false);
+  const [bookingFeedback, setBookingFeedback] = useState<string | null>(null);
 
   // Fetch initial showcase inventory from the .NET API on mount
   useEffect(() => {
@@ -85,6 +101,45 @@ export default function HomePage() {
     return () => window.clearInterval(timer);
   }, []);
 
+  const filteredVehicles = vehicles.filter((v) => {
+    if (selectedFilter === "All") return true;
+    return v.status === selectedFilter;
+  });
+
+  const activeVehicle =
+    vehicles.find((v) => v.id === selectedVehicleId) ?? filteredVehicles[0] ?? null;
+
+  // Load scheduled VIP appointments whenever the selected vehicle changes
+  useEffect(() => {
+    setBookingFeedback(null);
+
+    if (!activeVehicle) {
+      setAppointments([]);
+      return;
+    }
+
+    let cancelled = false;
+    async function loadAppointments() {
+      try {
+        const res = await fetch(`${API_BASE_URL}/api/vehicles/${activeVehicle!.id}/appointments`, {
+          cache: "no-store",
+        });
+        if (!res.ok) return;
+        const data: Appointment[] = await res.json();
+        if (!cancelled) {
+          setAppointments(data);
+        }
+      } catch {
+        // Keep UI resilient if appointment fetch fails
+      }
+    }
+
+    loadAppointments();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeVehicle?.id]);
+
   async function handleLockOption(vehicleId: number) {
     try {
       setSubmittingOption(true);
@@ -104,13 +159,41 @@ export default function HomePage() {
     }
   }
 
-  const filteredVehicles = vehicles.filter((v) => {
-    if (selectedFilter === "All") return true;
-    return v.status === selectedFilter;
-  });
+  async function handleBookAppointment(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activeVehicle) return;
 
-  const activeVehicle =
-    vehicles.find((v) => v.id === selectedVehicleId) ?? filteredVehicles[0] ?? null;
+    try {
+      setBookingLoading(true);
+      setBookingFeedback(null);
+
+      const slotIso = new Date(preferredSlot).toISOString();
+      const res = await fetch(`${API_BASE_URL}/api/vehicles/${activeVehicle.id}/appointments`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          clientName,
+          clientEmail,
+          preferredSlotUtc: slotIso,
+        }),
+      });
+
+      const payload = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(payload?.message ?? "Could not schedule appointment.");
+      }
+
+      setAppointments((prev) => [...prev, payload]);
+      setClientName("");
+      setClientEmail("");
+      setPreferredSlot("");
+      setBookingFeedback("VIP appointment request submitted.");
+    } catch (err) {
+      setBookingFeedback(err instanceof Error ? err.message : "Booking failed.");
+    } finally {
+      setBookingLoading(false);
+    }
+  }
 
   return (
     <main className="min-h-screen bg-neutral-950 text-neutral-100 px-6 py-12">
@@ -118,7 +201,7 @@ export default function HomePage() {
         <header className="flex flex-col md:flex-row md:items-end justify-between gap-6 border-b border-neutral-800 pb-8">
           <div>
             <p className="text-xs uppercase tracking-[0.3em] text-amber-400">
-              Private Collection & Showroom • v0.3.0
+              Private Collection & Showroom • v0.4.0
             </p>
             <h1 className="text-3xl md:text-5xl font-semibold mt-2">
               LuxeDrive Showcase
@@ -256,6 +339,72 @@ export default function HomePage() {
                       ? "Placing Hold..."
                       : "Place 15-Min Option Hold"}
                   </button>
+
+                  <form
+                    onSubmit={handleBookAppointment}
+                    className="mt-6 pt-6 border-t border-neutral-800 space-y-3"
+                  >
+                    <p className="text-xs uppercase tracking-[0.2em] text-amber-400">
+                      Book VIP Viewing / Test Drive
+                    </p>
+
+                    <input
+                      type="text"
+                      required
+                      placeholder="Full Name"
+                      value={clientName}
+                      onChange={(e) => setClientName(e.target.value)}
+                      className="w-full rounded-lg bg-neutral-950 border border-neutral-800 px-3 py-2 text-sm text-neutral-100 placeholder:text-neutral-500"
+                    />
+
+                    <input
+                      type="email"
+                      required
+                      placeholder="Email Address"
+                      value={clientEmail}
+                      onChange={(e) => setClientEmail(e.target.value)}
+                      className="w-full rounded-lg bg-neutral-950 border border-neutral-800 px-3 py-2 text-sm text-neutral-100 placeholder:text-neutral-500"
+                    />
+
+                    <input
+                      type="datetime-local"
+                      required
+                      value={preferredSlot}
+                      onChange={(e) => setPreferredSlot(e.target.value)}
+                      className="w-full rounded-lg bg-neutral-950 border border-neutral-800 px-3 py-2 text-sm text-neutral-100"
+                    />
+
+                    <button
+                      type="submit"
+                      disabled={bookingLoading || activeVehicle.status === "Sold"}
+                      className="w-full py-2.5 px-4 rounded-xl font-medium text-sm transition cursor-pointer disabled:opacity-40 bg-neutral-100 text-neutral-950 hover:bg-white"
+                    >
+                      {bookingLoading ? "Scheduling..." : "Request VIP Slot"}
+                    </button>
+
+                    {bookingFeedback && (
+                      <p className="text-xs text-amber-300">{bookingFeedback}</p>
+                    )}
+
+                    {appointments.length > 0 && (
+                      <div className="pt-3 space-y-2">
+                        <p className="text-xs text-neutral-400">
+                          Scheduled Slots ({appointments.length})
+                        </p>
+                        {appointments.map((appt) => (
+                          <div
+                            key={appt.id}
+                            className="rounded-lg bg-neutral-950 border border-neutral-800 px-3 py-2 text-xs flex items-center justify-between gap-2"
+                          >
+                            <span className="text-neutral-200 truncate">{appt.clientName}</span>
+                            <span className="text-amber-400 shrink-0">
+                              {new Date(appt.preferredSlotUtc).toLocaleString()}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </form>
                 </div>
               ) : (
                 <p className="text-sm text-neutral-400">No vehicle selected.</p>

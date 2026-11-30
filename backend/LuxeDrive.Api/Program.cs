@@ -149,6 +149,95 @@ app.MapPost("/api/vehicles/{id:int}/option", async (int id, AppDbContext db) =>
     return Results.Ok(ToDto(entity, nowUtc));
 });
 
+app.MapGet("/api/vehicles/{id:int}/appointments", async (int id, AppDbContext db) =>
+{
+    var exists = await db.Vehicles.AnyAsync(v => v.Id == id);
+    if (!exists)
+    {
+        return Results.NotFound(new { message = "Vehicle not found." });
+    }
+
+    var appointments = await db.Appointments
+        .Where(a => a.VehicleId == id)
+        .OrderBy(a => a.PreferredSlotUtc)
+        .Select(a => new AppointmentDto(
+            a.Id,
+            a.VehicleId,
+            a.ClientName,
+            a.ClientEmail,
+            a.PreferredSlotUtc,
+            a.Status
+        ))
+        .ToListAsync();
+
+    return Results.Ok(appointments);
+});
+
+app.MapPost("/api/vehicles/{id:int}/appointments", async (int id, CreateAppointmentRequest request, AppDbContext db) =>
+{
+    var vehicle = await db.Vehicles.FindAsync(id);
+    if (vehicle is null)
+    {
+        return Results.NotFound(new { message = "Vehicle not found." });
+    }
+
+    if (vehicle.Status == "Sold")
+    {
+        return Results.BadRequest(new { message = "Appointments cannot be booked for sold vehicles." });
+    }
+
+    if (string.IsNullOrWhiteSpace(request.ClientName) || string.IsNullOrWhiteSpace(request.ClientEmail))
+    {
+        return Results.BadRequest(new { message = "Client name and email are required." });
+    }
+
+    var normalizedSlotUtc = request.PreferredSlotUtc.ToUniversalTime();
+    if (normalizedSlotUtc <= DateTime.UtcNow)
+    {
+        return Results.BadRequest(new { message = "Appointment slot must be in the future." });
+    }
+
+    var hasConflict = await db.Appointments.AnyAsync(a =>
+        a.VehicleId == id && a.PreferredSlotUtc == normalizedSlotUtc);
+
+    if (hasConflict)
+    {
+        return Results.Conflict(new { message = "This time slot is already booked for this vehicle." });
+    }
+
+    var appointment = new Appointment
+    {
+        VehicleId = id,
+        ClientName = request.ClientName.Trim(),
+        ClientEmail = request.ClientEmail.Trim(),
+        PreferredSlotUtc = normalizedSlotUtc,
+        Status = "Pending",
+        CreatedAtUtc = DateTime.UtcNow
+    };
+
+    db.Appointments.Add(appointment);
+
+    try
+    {
+        await db.SaveChangesAsync();
+    }
+    catch (DbUpdateException)
+    {
+        return Results.Conflict(new { message = "This time slot was just reserved by another request." });
+    }
+
+    var dto = new AppointmentDto(
+        appointment.Id,
+        appointment.VehicleId,
+        appointment.ClientName,
+        appointment.ClientEmail,
+        appointment.PreferredSlotUtc,
+        appointment.Status
+    );
+
+    return Results.Created($"/api/vehicles/{id}/appointments/{appointment.Id}", dto);
+});
+
 app.Run();
 
 record VehicleDto(
@@ -162,4 +251,19 @@ record VehicleDto(
     string Tagline,
     string SpecsSummary,
     int RemainingOptionSeconds
+);
+
+record CreateAppointmentRequest(
+    string ClientName,
+    string ClientEmail,
+    DateTime PreferredSlotUtc
+);
+
+record AppointmentDto(
+    int Id,
+    int VehicleId,
+    string ClientName,
+    string ClientEmail,
+    DateTime PreferredSlotUtc,
+    string Status
 );

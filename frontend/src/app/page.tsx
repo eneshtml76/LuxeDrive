@@ -15,16 +15,14 @@ interface Vehicle {
   remainingOptionSeconds: number;
 }
 
-interface Appointment {
+interface BookedSlot {
   id: number;
   vehicleId: number;
-  clientName: string;
-  clientEmail: string;
   preferredSlotUtc: string;
-  status: "Pending" | "Confirmed";
+  status?: string;
 }
 
-const API_BASE_URL = "http://localhost:5299";
+const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:5299";
 
 function formatCountdown(totalSeconds: number): string {
   const safeSeconds = Math.max(0, totalSeconds);
@@ -33,48 +31,80 @@ function formatCountdown(totalSeconds: number): string {
   return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
 }
 
+function isValidBookedSlot(item: unknown): item is BookedSlot {
+  if (!item || typeof item !== "object") return false;
+  const record = item as Record<string, unknown>;
+  return (
+    typeof record.preferredSlotUtc === "string" &&
+    (typeof record.id === "number" || typeof record.id === "string")
+  );
+}
+
 export default function HomePage() {
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [selectedVehicleId, setSelectedVehicleId] = useState<number | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [submittingOption, setSubmittingOption] = useState<boolean>(false);
-  const [error, setError] = useState<string | null>(null);
+  const [pageError, setPageError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [selectedFilter, setSelectedFilter] = useState<"All" | "Available" | "Reserved">("All");
 
-  const [appointments, setAppointments] = useState<Appointment[]>([]);
+  const [bookedSlots, setBookedSlots] = useState<BookedSlot[]>([]);
   const [clientName, setClientName] = useState<string>("");
   const [clientEmail, setClientEmail] = useState<string>("");
   const [preferredSlot, setPreferredSlot] = useState<string>("");
   const [bookingLoading, setBookingLoading] = useState<boolean>(false);
   const [bookingFeedback, setBookingFeedback] = useState<string | null>(null);
 
-  // Fetch initial showcase inventory from the .NET API on mount
+  async function syncVehiclesFromApi(keepSelection = true) {
+    const response = await fetch(`${API_BASE_URL}/api/vehicles`, { cache: "no-store" });
+    if (!response.ok) {
+      throw new Error("Failed to fetch vehicles from API.");
+    }
+    const data: Vehicle[] = await response.json();
+    const safeList = Array.isArray(data) ? data : [];
+    setVehicles(safeList);
+
+    if (!keepSelection || safeList.length === 0) {
+      setSelectedVehicleId(safeList[0]?.id ?? null);
+    } else {
+      setSelectedVehicleId((prev) =>
+        prev && safeList.some((v) => v.id === prev) ? prev : safeList[0].id
+      );
+    }
+  }
+
   useEffect(() => {
-    async function loadVehicles() {
+    let active = true;
+
+    async function init() {
       try {
         setLoading(true);
-        const response = await fetch(`${API_BASE_URL}/api/vehicles`, { cache: "no-store" });
-        if (!response.ok) {
-          throw new Error("Failed to fetch vehicles from API.");
-        }
-        const data: Vehicle[] = await response.json();
-        setVehicles(data);
-        if (data.length > 0) {
-          setSelectedVehicleId(data[0].id);
-        }
+        setPageError(null);
+        await syncVehiclesFromApi(false);
       } catch (err) {
-        setError(err instanceof Error ? err.message : "Unable to load vehicles.");
+        if (active) {
+          setPageError(err instanceof Error ? err.message : "Unable to load vehicles.");
+        }
       } finally {
-        setLoading(false);
+        if (active) {
+          setLoading(false);
+        }
       }
     }
 
-    loadVehicles();
+    init();
+    return () => {
+      active = false;
+    };
   }, []);
 
-  // Tick active 15-minute option countdowns every second on the client
   useEffect(() => {
+    let shouldSyncServer = false;
+
     const timer = window.setInterval(() => {
+      shouldSyncServer = false;
+
       setVehicles((prev) =>
         prev.map((item) => {
           if (item.status !== "Reserved" || item.remainingOptionSeconds <= 0) {
@@ -83,9 +113,9 @@ export default function HomePage() {
 
           const nextSeconds = item.remainingOptionSeconds - 1;
           if (nextSeconds <= 0) {
+            shouldSyncServer = true;
             return {
               ...item,
-              status: "Available",
               remainingOptionSeconds: 0,
             };
           }
@@ -96,6 +126,12 @@ export default function HomePage() {
           };
         })
       );
+
+      if (shouldSyncServer) {
+        syncVehiclesFromApi(true).catch(() => {
+          // Keep current state if background sync fails temporarily
+        });
+      }
     }, 1000);
 
     return () => window.clearInterval(timer);
@@ -107,34 +143,45 @@ export default function HomePage() {
   });
 
   const activeVehicle =
-    vehicles.find((v) => v.id === selectedVehicleId) ?? filteredVehicles[0] ?? null;
+    filteredVehicles.find((v) => v.id === selectedVehicleId) ?? filteredVehicles[0] ?? null;
 
-  // Load scheduled VIP appointments whenever the selected vehicle changes
+  useEffect(() => {
+    if (activeVehicle && activeVehicle.id !== selectedVehicleId) {
+      setSelectedVehicleId(activeVehicle.id);
+    }
+  }, [activeVehicle, selectedVehicleId]);
+
   useEffect(() => {
     setBookingFeedback(null);
+    setActionError(null);
+    setBookedSlots([]);
 
     if (!activeVehicle) {
-      setAppointments([]);
       return;
     }
 
+    const targetVehicleId = activeVehicle.id;
     let cancelled = false;
-    async function loadAppointments() {
+
+    async function loadBookedSlots() {
       try {
-        const res = await fetch(`${API_BASE_URL}/api/vehicles/${activeVehicle!.id}/appointments`, {
+        const res = await fetch(`${API_BASE_URL}/api/vehicles/${targetVehicleId}/appointments`, {
           cache: "no-store",
         });
-        if (!res.ok) return;
-        const data: Appointment[] = await res.json();
-        if (!cancelled) {
-          setAppointments(data);
+        if (!res.ok || res.status === 204) return;
+
+        const raw = await res.json().catch(() => null);
+        if (!cancelled && Array.isArray(raw)) {
+          setBookedSlots(raw.filter(isValidBookedSlot));
         }
       } catch {
-        // Keep UI resilient if appointment fetch fails
+        if (!cancelled) {
+          setBookedSlots([]);
+        }
       }
     }
 
-    loadAppointments();
+    loadBookedSlots();
     return () => {
       cancelled = true;
     };
@@ -143,17 +190,25 @@ export default function HomePage() {
   async function handleLockOption(vehicleId: number) {
     try {
       setSubmittingOption(true);
-      setError(null);
+      setActionError(null);
+
       const response = await fetch(`${API_BASE_URL}/api/vehicles/${vehicleId}/option`, {
         method: "POST",
       });
+
       if (!response.ok) {
-        throw new Error("Could not place 15-minute option hold.");
+        const errPayload = await response.json().catch(() => null);
+        throw new Error(errPayload?.message ?? "Could not place 15-minute option hold.");
       }
-      const updated: Vehicle = await response.json();
-      setVehicles((prev) => prev.map((v) => (v.id === updated.id ? updated : v)));
+
+      if (response.status !== 204) {
+        const updated: Vehicle = await response.json();
+        setVehicles((prev) => prev.map((v) => (v.id === updated.id ? updated : v)));
+      } else {
+        await syncVehiclesFromApi(true);
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Option hold failed.");
+      setActionError(err instanceof Error ? err.message : "Option hold failed.");
     } finally {
       setSubmittingOption(false);
     }
@@ -163,12 +218,14 @@ export default function HomePage() {
     e.preventDefault();
     if (!activeVehicle) return;
 
+    const targetVehicleId = activeVehicle.id;
+
     try {
       setBookingLoading(true);
       setBookingFeedback(null);
 
       const slotIso = new Date(preferredSlot).toISOString();
-      const res = await fetch(`${API_BASE_URL}/api/vehicles/${activeVehicle.id}/appointments`, {
+      const res = await fetch(`${API_BASE_URL}/api/vehicles/${targetVehicleId}/appointments`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -183,7 +240,19 @@ export default function HomePage() {
         throw new Error(payload?.message ?? "Could not schedule appointment.");
       }
 
-      setAppointments((prev) => [...prev, payload]);
+      const refreshRes = await fetch(
+        `${API_BASE_URL}/api/vehicles/${targetVehicleId}/appointments`,
+        { cache: "no-store" }
+      );
+      if (refreshRes.ok && refreshRes.status !== 204) {
+        const freshSlots = await refreshRes.json().catch(() => null);
+        if (Array.isArray(freshSlots) && selectedVehicleId === targetVehicleId) {
+          setBookedSlots(freshSlots.filter(isValidBookedSlot));
+        }
+      } else if (isValidBookedSlot(payload) && selectedVehicleId === targetVehicleId) {
+        setBookedSlots((prev) => [...prev, payload]);
+      }
+
       setClientName("");
       setClientEmail("");
       setPreferredSlot("");
@@ -201,14 +270,14 @@ export default function HomePage() {
         <header className="flex flex-col md:flex-row md:items-end justify-between gap-6 border-b border-neutral-800 pb-8">
           <div>
             <p className="text-xs uppercase tracking-[0.3em] text-amber-400">
-              Private Collection & Showroom • v0.4.0
+              Private Collection & Showroom • v0.6.0
             </p>
             <h1 className="text-3xl md:text-5xl font-semibold mt-2">
               LuxeDrive Showcase
             </h1>
           </div>
 
-          <div className="flex gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {(["All", "Available", "Reserved"] as const).map((filter) => (
               <button
                 key={filter}
@@ -222,6 +291,13 @@ export default function HomePage() {
                 {filter}
               </button>
             ))}
+
+            <a
+              href="/test"
+              className="px-4 py-2 rounded-lg text-sm font-medium bg-neutral-900 text-amber-300 hover:bg-neutral-800 border border-amber-400/30"
+            >
+              QA Sandbox →
+            </a>
           </div>
         </header>
 
@@ -229,13 +305,13 @@ export default function HomePage() {
           <p className="text-neutral-400 mt-10">Loading inventory from ASP.NET Core API...</p>
         )}
 
-        {error && (
+        {pageError && (
           <div className="mt-10 rounded-xl border border-red-500/40 bg-red-500/10 p-4 text-sm text-red-200">
-            Connection / Action Error: {error}
+            Connection Error: {pageError}
           </div>
         )}
 
-        {!loading && !error && (
+        {!loading && !pageError && (
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 mt-10">
             <section className="lg:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-6">
               {filteredVehicles.map((vehicle) => {
@@ -340,6 +416,10 @@ export default function HomePage() {
                       : "Place 15-Min Option Hold"}
                   </button>
 
+                  {actionError && (
+                    <p className="text-xs text-red-300 mt-2">{actionError}</p>
+                  )}
+
                   <form
                     onSubmit={handleBookAppointment}
                     className="mt-6 pt-6 border-t border-neutral-800 space-y-3"
@@ -376,7 +456,7 @@ export default function HomePage() {
 
                     <button
                       type="submit"
-                      disabled={bookingLoading || activeVehicle.status === "Sold"}
+                      disabled={bookingLoading}
                       className="w-full py-2.5 px-4 rounded-xl font-medium text-sm transition cursor-pointer disabled:opacity-40 bg-neutral-100 text-neutral-950 hover:bg-white"
                     >
                       {bookingLoading ? "Scheduling..." : "Request VIP Slot"}
@@ -386,19 +466,19 @@ export default function HomePage() {
                       <p className="text-xs text-amber-300">{bookingFeedback}</p>
                     )}
 
-                    {appointments.length > 0 && (
+                    {bookedSlots.length > 0 && (
                       <div className="pt-3 space-y-2">
                         <p className="text-xs text-neutral-400">
-                          Scheduled Slots ({appointments.length})
+                          Reserved Viewing Slots ({bookedSlots.length})
                         </p>
-                        {appointments.map((appt) => (
+                        {bookedSlots.map((slot, idx) => (
                           <div
-                            key={appt.id}
+                            key={slot.id ?? `${slot.preferredSlotUtc}-${idx}`}
                             className="rounded-lg bg-neutral-950 border border-neutral-800 px-3 py-2 text-xs flex items-center justify-between gap-2"
                           >
-                            <span className="text-neutral-200 truncate">{appt.clientName}</span>
+                            <span className="text-neutral-300">Booked Slot</span>
                             <span className="text-amber-400 shrink-0">
-                              {new Date(appt.preferredSlotUtc).toLocaleString()}
+                              {new Date(slot.preferredSlotUtc).toLocaleString()}
                             </span>
                           </div>
                         ))}

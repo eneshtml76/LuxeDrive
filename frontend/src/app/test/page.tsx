@@ -7,299 +7,417 @@ interface Vehicle {
   brand: string;
   model: string;
   year: number;
+  priceText: string;
+  mileageText: string;
   status: "Available" | "Reserved" | "Sold";
+  tagline: string;
+  specsSummary: string;
   remainingOptionSeconds: number;
 }
 
-interface LogEntry {
+interface Appointment {
   id: number;
-  label: string;
-  status: number;
-  ok: boolean;
-  body: string;
+  vehicleId: number;
+  clientName: string;
+  clientEmail: string;
+  preferredSlotUtc: string;
+  status: "Pending" | "Confirmed";
 }
 
 const API_BASE_URL = "http://localhost:5299";
 
-function getFutureSlotLocalInput(hoursAhead = 24): string {
-  const target = new Date(Date.now() + hoursAhead * 60 * 60 * 1000);
-  target.setSeconds(0, 0);
-  const offsetMs = target.getTimezoneOffset() * 60 * 1000;
-  return new Date(target.getTime() - offsetMs).toISOString().slice(0, 16);
+function formatCountdown(totalSeconds: number): string {
+  const safeSeconds = Math.max(0, totalSeconds);
+  const minutes = Math.floor(safeSeconds / 60);
+  const seconds = safeSeconds % 60;
+  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
 }
 
-function getPastSlotLocalInput(hoursAgo = 3): string {
-  const target = new Date(Date.now() - hoursAgo * 60 * 60 * 1000);
-  target.setSeconds(0, 0);
-  const offsetMs = target.getTimezoneOffset() * 60 * 1000;
-  return new Date(target.getTime() - offsetMs).toISOString().slice(0, 16);
-}
-
-export default function TestConsolePage() {
+export default function HomePage() {
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
-  const [vehicleId, setVehicleId] = useState<number>(1);
-  const [clientName, setClientName] = useState<string>("Enes Test Client");
-  const [clientEmail, setClientEmail] = useState<string>("test@luxedrive.dev");
-  const [slotInput, setSlotInput] = useState<string>(() => getFutureSlotLocalInput(24));
-  const [logs, setLogs] = useState<LogEntry[]>([]);
-  const [busy, setBusy] = useState<boolean>(false);
+  const [selectedVehicleId, setSelectedVehicleId] = useState<number | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [submittingOption, setSubmittingOption] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
+  const [selectedFilter, setSelectedFilter] = useState<"All" | "Available" | "Reserved">("All");
 
-  function pushLog(label: string, status: number, ok: boolean, data: unknown) {
-    setLogs((prev) => [
-      {
-        id: Date.now() + Math.random(),
-        label,
-        status,
-        ok,
-        body: typeof data === "string" ? data : JSON.stringify(data, null, 2),
-      },
-      ...prev,
-    ]);
-  }
+  const [appointments, setAppointments] = useState<Appointment[]>([]);
+  const [clientName, setClientName] = useState<string>("");
+  const [clientEmail, setClientEmail] = useState<string>("");
+  const [preferredSlot, setPreferredSlot] = useState<string>("");
+  const [bookingLoading, setBookingLoading] = useState<boolean>(false);
+  const [bookingFeedback, setBookingFeedback] = useState<string | null>(null);
 
-  async function refreshVehicles() {
-    try {
-      const res = await fetch(`${API_BASE_URL}/api/vehicles`, { cache: "no-store" });
-      const data = await res.json().catch(() => null);
-      if (Array.isArray(data)) {
-        setVehicles(data);
-        if (data.length > 0 && !data.some((v: Vehicle) => v.id === vehicleId)) {
-          setVehicleId(data[0].id);
+  useEffect(() => {
+    async function loadVehicles() {
+      try {
+        setLoading(true);
+        const response = await fetch(`${API_BASE_URL}/api/vehicles`, { cache: "no-store" });
+        if (!response.ok) {
+          throw new Error("Failed to fetch vehicles from API.");
         }
+        const data: Vehicle[] = await response.json();
+        setVehicles(data);
+        if (data.length > 0) {
+          setSelectedVehicleId(data[0].id);
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Unable to load vehicles.");
+      } finally {
+        setLoading(false);
       }
-      pushLog("GET /api/vehicles", res.status, res.ok, data);
+    }
+
+    loadVehicles();
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setVehicles((prev) =>
+        prev.map((item) => {
+          if (item.status !== "Reserved" || item.remainingOptionSeconds <= 0) {
+            return item;
+          }
+
+          const nextSeconds = item.remainingOptionSeconds - 1;
+          if (nextSeconds <= 0) {
+            return {
+              ...item,
+              status: "Available",
+              remainingOptionSeconds: 0,
+            };
+          }
+
+          return {
+            ...item,
+            remainingOptionSeconds: nextSeconds,
+          };
+        })
+      );
+    }, 1000);
+
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const filteredVehicles = vehicles.filter((v) => {
+    if (selectedFilter === "All") return true;
+    return v.status === selectedFilter;
+  });
+
+  const activeVehicle =
+    vehicles.find((v) => v.id === selectedVehicleId) ?? filteredVehicles[0] ?? null;
+
+  useEffect(() => {
+    setBookingFeedback(null);
+
+    if (!activeVehicle) {
+      setAppointments([]);
+      return;
+    }
+
+    let cancelled = false;
+    async function loadAppointments() {
+      try {
+        const res = await fetch(`${API_BASE_URL}/api/vehicles/${activeVehicle!.id}/appointments`, {
+          cache: "no-store",
+        });
+        if (!res.ok) return;
+        const data: Appointment[] = await res.json();
+        if (!cancelled) {
+          setAppointments(data);
+        }
+      } catch {
+        // Keep UI resilient if appointment fetch fails
+      }
+    }
+
+    loadAppointments();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeVehicle?.id]);
+
+  async function handleLockOption(vehicleId: number) {
+    try {
+      setSubmittingOption(true);
+      setError(null);
+      const response = await fetch(`${API_BASE_URL}/api/vehicles/${vehicleId}/option`, {
+        method: "POST",
+      });
+      if (!response.ok) {
+        throw new Error("Could not place 15-minute option hold.");
+      }
+      const updated: Vehicle = await response.json();
+      setVehicles((prev) => prev.map((v) => (v.id === updated.id ? updated : v)));
     } catch (err) {
-      pushLog("GET /api/vehicles (Network Error)", 0, false, String(err));
+      setError(err instanceof Error ? err.message : "Option hold failed.");
+    } finally {
+      setSubmittingOption(false);
     }
   }
 
-  useEffect(() => {
-    refreshVehicles();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  async function handleBookAppointment(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activeVehicle) return;
 
-  async function sendAppointment(customSlotLocal?: string, tag = "POST Appointment") {
     try {
-      setBusy(true);
-      const rawSlot = customSlotLocal ?? slotInput;
-      const preferredSlotUtc = new Date(rawSlot).toISOString();
+      setBookingLoading(true);
+      setBookingFeedback(null);
 
-      const res = await fetch(`${API_BASE_URL}/api/vehicles/${vehicleId}/appointments`, {
+      const slotIso = new Date(preferredSlot).toISOString();
+      const res = await fetch(`${API_BASE_URL}/api/vehicles/${activeVehicle.id}/appointments`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           clientName,
           clientEmail,
-          preferredSlotUtc,
+          preferredSlotUtc: slotIso,
         }),
       });
 
-      const data = await res.json().catch(() => null);
-      pushLog(`${tag} (Vehicle #${vehicleId})`, res.status, res.ok, data);
-    } catch (err) {
-      pushLog(`${tag} (Network Error)`, 0, false, String(err));
-    } finally {
-      setBusy(false);
-    }
-  }
+      const payload = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(payload?.message ?? "Could not schedule appointment.");
+      }
 
-  async function testOptionLock() {
-    try {
-      setBusy(true);
-      const res = await fetch(`${API_BASE_URL}/api/vehicles/${vehicleId}/option`, {
-        method: "POST",
-      });
-      const data = await res.json().catch(() => null);
-      pushLog(`POST /api/vehicles/${vehicleId}/option`, res.status, res.ok, data);
-      await refreshVehicles();
+      setAppointments((prev) => [...prev, payload]);
+      setClientName("");
+      setClientEmail("");
+      setPreferredSlot("");
+      setBookingFeedback("VIP appointment request submitted.");
     } catch (err) {
-      pushLog("POST option (Network Error)", 0, false, String(err));
+      setBookingFeedback(err instanceof Error ? err.message : "Booking failed.");
     } finally {
-      setBusy(false);
-    }
-  }
-
-  async function listAppointments() {
-    try {
-      setBusy(true);
-      const res = await fetch(`${API_BASE_URL}/api/vehicles/${vehicleId}/appointments`, {
-        cache: "no-store",
-      });
-      const data = await res.json().catch(() => null);
-      pushLog(`GET /api/vehicles/${vehicleId}/appointments`, res.status, res.ok, data);
-    } catch (err) {
-      pushLog("GET appointments (Network Error)", 0, false, String(err));
-    } finally {
-      setBusy(false);
+      setBookingLoading(false);
     }
   }
 
   return (
-    <main className="min-h-screen bg-neutral-950 text-neutral-100 px-6 py-10">
-      <div className="max-w-5xl mx-auto space-y-8">
-        <header className="flex flex-wrap items-center justify-between gap-4 border-b border-neutral-800 pb-6">
+    <main className="min-h-screen bg-neutral-950 text-neutral-100 px-6 py-12">
+      <div className="max-w-6xl mx-auto">
+        <header className="flex flex-col md:flex-row md:items-end justify-between gap-6 border-b border-neutral-800 pb-8">
           <div>
-            <p className="text-xs uppercase tracking-[0.25em] text-amber-400">
-              LuxeDrive QA & API Sandbox • v0.4.0
+            <p className="text-xs uppercase tracking-[0.3em] text-amber-400">
+              Private Collection & Showroom • v0.5.0
             </p>
-            <h1 className="text-3xl font-semibold mt-1">Test Console (/test)</h1>
+            <h1 className="text-3xl md:text-5xl font-semibold mt-2">
+              LuxeDrive Showcase
+            </h1>
           </div>
-          <a
-            href="/"
-            className="px-4 py-2 rounded-lg text-sm bg-neutral-900 border border-neutral-800 hover:bg-neutral-800"
-          >
-            ← Back to Showcase
-          </a>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {(["All", "Available", "Reserved"] as const).map((filter) => (
+              <button
+                key={filter}
+                onClick={() => setSelectedFilter(filter)}
+                className={`px-4 py-2 rounded-lg text-sm font-medium transition cursor-pointer ${
+                  selectedFilter === filter
+                    ? "bg-amber-400 text-neutral-950"
+                    : "bg-neutral-900 text-neutral-300 hover:bg-neutral-800 border border-neutral-800"
+                }`}
+              >
+                {filter}
+              </button>
+            ))}
+
+            <a
+              href="/admin"
+              className="px-4 py-2 rounded-lg text-sm font-medium bg-neutral-900 text-amber-300 hover:bg-neutral-800 border border-amber-400/30"
+            >
+              Admin →
+            </a>
+          </div>
         </header>
 
-        <section className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <div className="rounded-2xl bg-neutral-900 border border-neutral-800 p-6 space-y-4">
-            <h2 className="text-lg font-semibold">1. Appointment & Conflict Scenarios</h2>
+        {loading && (
+          <p className="text-neutral-400 mt-10">Loading inventory from ASP.NET Core API...</p>
+        )}
 
-            <div>
-              <label className="block text-xs text-neutral-400 mb-1">Target Vehicle</label>
-              <select
-                value={vehicleId}
-                onChange={(e) => setVehicleId(Number(e.target.value))}
-                className="w-full rounded-lg bg-neutral-950 border border-neutral-800 px-3 py-2 text-sm"
-              >
-                {vehicles.map((v) => (
-                  <option key={v.id} value={v.id}>
-                    #{v.id} — {v.brand} {v.model} ({v.status})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs text-neutral-400 mb-1">Client Name</label>
-                <input
-                  type="text"
-                  value={clientName}
-                  onChange={(e) => setClientName(e.target.value)}
-                  className="w-full rounded-lg bg-neutral-950 border border-neutral-800 px-3 py-2 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-neutral-400 mb-1">Client Email</label>
-                <input
-                  type="email"
-                  value={clientEmail}
-                  onChange={(e) => setClientEmail(e.target.value)}
-                  className="w-full rounded-lg bg-neutral-950 border border-neutral-800 px-3 py-2 text-sm"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs text-neutral-400 mb-1">Slot Date & Time</label>
-              <input
-                type="datetime-local"
-                value={slotInput}
-                onChange={(e) => setSlotInput(e.target.value)}
-                className="w-full rounded-lg bg-neutral-950 border border-neutral-800 px-3 py-2 text-sm"
-              />
-            </div>
-
-            <div className="flex flex-wrap gap-2 pt-2">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => sendAppointment(slotInput, "Book Slot (Expect 201 or 409)")}
-                className="px-4 py-2 rounded-lg text-sm font-medium bg-amber-400 text-neutral-950 hover:bg-amber-300 disabled:opacity-40 cursor-pointer"
-              >
-                Send Slot / Test Duplicate (409)
-              </button>
-
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => sendAppointment(getPastSlotLocalInput(3), "Past Slot Check (Expect 400)")}
-                className="px-4 py-2 rounded-lg text-sm font-medium bg-neutral-800 hover:bg-neutral-700 disabled:opacity-40 cursor-pointer"
-              >
-                Test Past Slot (400)
-              </button>
-
-              <button
-                type="button"
-                disabled={busy}
-                onClick={listAppointments}
-                className="px-4 py-2 rounded-lg text-sm font-medium bg-neutral-800 hover:bg-neutral-700 disabled:opacity-40 cursor-pointer"
-              >
-                List Vehicle Slots
-              </button>
-            </div>
+        {error && (
+          <div className="mt-10 rounded-xl border border-red-500/40 bg-red-500/10 p-4 text-sm text-red-200">
+            Connection / Action Error: {error}
           </div>
+        )}
 
-          <div className="rounded-2xl bg-neutral-900 border border-neutral-800 p-6 space-y-4">
-            <h2 className="text-lg font-semibold">2. Option Hold & Inventory Check</h2>
-            <p className="text-sm text-neutral-400">
-              Test placing a 15-minute option hold on the selected vehicle or refresh the live
-              inventory list from SQLite.
-            </p>
+        {!loading && !error && (
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 mt-10">
+            <section className="lg:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-6">
+              {filteredVehicles.map((vehicle) => {
+                const isSelected = activeVehicle?.id === vehicle.id;
+                const badgeStyle =
+                  vehicle.status === "Available"
+                    ? "bg-emerald-500/15 text-emerald-300"
+                    : vehicle.status === "Reserved"
+                    ? "bg-amber-500/15 text-amber-300"
+                    : "bg-red-500/15 text-red-300";
 
-            <div className="flex flex-wrap gap-2 pt-2">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={testOptionLock}
-                className="px-4 py-2 rounded-lg text-sm font-medium bg-emerald-400 text-neutral-950 hover:bg-emerald-300 disabled:opacity-40 cursor-pointer"
-              >
-                Place 15-Min Hold
-              </button>
-
-              <button
-                type="button"
-                disabled={busy}
-                onClick={refreshVehicles}
-                className="px-4 py-2 rounded-lg text-sm font-medium bg-neutral-800 hover:bg-neutral-700 disabled:opacity-40 cursor-pointer"
-              >
-                Refresh Vehicles
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setLogs([])}
-                className="px-4 py-2 rounded-lg text-sm font-medium bg-neutral-950 border border-neutral-800 text-neutral-400 hover:text-neutral-200 cursor-pointer"
-              >
-                Clear Logs
-              </button>
-            </div>
-          </div>
-        </section>
-
-        <section className="space-y-3">
-          <h2 className="text-lg font-semibold">API Response Log</h2>
-          {logs.length === 0 ? (
-            <div className="rounded-2xl bg-neutral-900/60 border border-neutral-800 p-6 text-sm text-neutral-400">
-              No requests triggered yet. Use the buttons above to test endpoints.
-            </div>
-          ) : (
-            logs.map((entry) => (
-              <div
-                key={entry.id}
-                className="rounded-xl bg-neutral-900 border border-neutral-800 p-4 space-y-2"
-              >
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-medium text-neutral-200">{entry.label}</span>
-                  <span
-                    className={`px-2.5 py-0.5 rounded-full font-mono ${
-                      entry.ok
-                        ? "bg-emerald-500/15 text-emerald-300"
-                        : "bg-amber-500/15 text-amber-300"
+                return (
+                  <article
+                    key={vehicle.id}
+                    onClick={() => setSelectedVehicleId(vehicle.id)}
+                    className={`rounded-2xl bg-neutral-900/90 border p-6 flex flex-col justify-between transition cursor-pointer ${
+                      isSelected
+                        ? "border-amber-400/80 ring-1 ring-amber-400/30"
+                        : "border-neutral-800 hover:border-neutral-700"
                     }`}
                   >
-                    HTTP {entry.status}
-                  </span>
+                    <div>
+                      <div className="flex items-center justify-between text-xs text-neutral-400">
+                        <span>{vehicle.year} • {vehicle.mileageText}</span>
+                        <span className={`px-2.5 py-1 rounded-full font-medium ${badgeStyle}`}>
+                          {vehicle.status === "Reserved"
+                            ? `Reserved (${formatCountdown(vehicle.remainingOptionSeconds)})`
+                            : vehicle.status}
+                        </span>
+                      </div>
+
+                      <h2 className="text-xl font-semibold mt-4">
+                        {vehicle.brand} <span className="text-neutral-300 font-normal">{vehicle.model}</span>
+                      </h2>
+
+                      <p className="text-sm text-neutral-400 mt-2 leading-relaxed">
+                        {vehicle.tagline}
+                      </p>
+                    </div>
+
+                    <div className="mt-6 pt-4 border-t border-neutral-800 flex items-center justify-between">
+                      <span className="text-lg font-semibold text-amber-400">
+                        {vehicle.priceText}
+                      </span>
+                      <span className="text-xs text-amber-300/90">Inspect →</span>
+                    </div>
+                  </article>
+                );
+              })}
+            </section>
+
+            <aside className="rounded-2xl bg-neutral-900 border border-neutral-800 p-6 h-fit">
+              {activeVehicle ? (
+                <div>
+                  <p className="text-xs uppercase tracking-[0.2em] text-amber-400">
+                    Vehicle Dossier & Hold
+                  </p>
+                  <h3 className="text-2xl font-semibold mt-2">
+                    {activeVehicle.brand} {activeVehicle.model}
+                  </h3>
+                  <p className="text-xs text-neutral-400 mt-1">
+                    {activeVehicle.year} Model • {activeVehicle.mileageText}
+                  </p>
+
+                  <p className="text-xs font-medium text-neutral-300 mt-4 bg-neutral-950 border border-neutral-800 rounded-lg px-3 py-2">
+                    {activeVehicle.specsSummary}
+                  </p>
+
+                  <p className="text-sm text-neutral-400 mt-4 leading-relaxed">
+                    {activeVehicle.tagline}
+                  </p>
+
+                  <div className="mt-6 rounded-xl bg-neutral-950 border border-neutral-800 p-4">
+                    <div className="flex items-center justify-between text-sm">
+                      <span className="text-neutral-400">Asking Price</span>
+                      <span className="font-semibold text-amber-400">{activeVehicle.priceText}</span>
+                    </div>
+                    <div className="flex items-center justify-between text-sm mt-2">
+                      <span className="text-neutral-400">Showroom Status</span>
+                      <span className="font-medium text-neutral-100">{activeVehicle.status}</span>
+                    </div>
+                    {activeVehicle.status === "Reserved" && (
+                      <div className="flex items-center justify-between text-sm mt-2 pt-2 border-t border-neutral-800">
+                        <span className="text-amber-300">Hold Expires In</span>
+                        <span className="font-mono font-semibold text-amber-400">
+                          {formatCountdown(activeVehicle.remainingOptionSeconds)}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={submittingOption || activeVehicle.status !== "Available"}
+                    onClick={() => handleLockOption(activeVehicle.id)}
+                    className="w-full mt-6 py-3 px-4 rounded-xl font-medium text-sm transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed bg-amber-400 text-neutral-950 hover:bg-amber-300"
+                  >
+                    {activeVehicle.status === "Reserved"
+                      ? `Hold Active (${formatCountdown(activeVehicle.remainingOptionSeconds)})`
+                      : activeVehicle.status === "Sold"
+                      ? "Vehicle Sold"
+                      : submittingOption
+                      ? "Placing Hold..."
+                      : "Place 15-Min Option Hold"}
+                  </button>
+
+                  <form
+                    onSubmit={handleBookAppointment}
+                    className="mt-6 pt-6 border-t border-neutral-800 space-y-3"
+                  >
+                    <p className="text-xs uppercase tracking-[0.2em] text-amber-400">
+                      Book VIP Viewing / Test Drive
+                    </p>
+
+                    <input
+                      type="text"
+                      required
+                      placeholder="Full Name"
+                      value={clientName}
+                      onChange={(e) => setClientName(e.target.value)}
+                      className="w-full rounded-lg bg-neutral-950 border border-neutral-800 px-3 py-2 text-sm text-neutral-100 placeholder:text-neutral-500"
+                    />
+
+                    <input
+                      type="email"
+                      required
+                      placeholder="Email Address"
+                      value={clientEmail}
+                      onChange={(e) => setClientEmail(e.target.value)}
+                      className="w-full rounded-lg bg-neutral-950 border border-neutral-800 px-3 py-2 text-sm text-neutral-100 placeholder:text-neutral-500"
+                    />
+
+                    <input
+                      type="datetime-local"
+                      required
+                      value={preferredSlot}
+                      onChange={(e) => setPreferredSlot(e.target.value)}
+                      className="w-full rounded-lg bg-neutral-950 border border-neutral-800 px-3 py-2 text-sm text-neutral-100"
+                    />
+
+                    <button
+                      type="submit"
+                      disabled={bookingLoading || activeVehicle.status === "Sold"}
+                      className="w-full py-2.5 px-4 rounded-xl font-medium text-sm transition cursor-pointer disabled:opacity-40 bg-neutral-100 text-neutral-950 hover:bg-white"
+                    >
+                      {bookingLoading ? "Scheduling..." : "Request VIP Slot"}
+                    </button>
+
+                    {bookingFeedback && (
+                      <p className="text-xs text-amber-300">{bookingFeedback}</p>
+                    )}
+
+                    {appointments.length > 0 && (
+                      <div className="pt-3 space-y-2">
+                        <p className="text-xs text-neutral-400">
+                          Scheduled Slots ({appointments.length})
+                        </p>
+                        {appointments.map((appt) => (
+                          <div
+                            key={appt.id}
+                            className="rounded-lg bg-neutral-950 border border-neutral-800 px-3 py-2 text-xs flex items-center justify-between gap-2"
+                          >
+                            <span className="text-neutral-200 truncate">{appt.clientName}</span>
+                            <span className="text-amber-400 shrink-0">
+                              {new Date(appt.preferredSlotUtc).toLocaleString()}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </form>
                 </div>
-                <pre className="text-xs font-mono text-neutral-300 bg-neutral-950 rounded-lg p-3 overflow-x-auto">
-                  {entry.body}
-                </pre>
-              </div>
-            ))
-          )}
-        </section>
+              ) : (
+                <p className="text-sm text-neutral-400">No vehicle selected.</p>
+              )}
+            </aside>
+          </div>
+        )}
       </div>
     </main>
   );

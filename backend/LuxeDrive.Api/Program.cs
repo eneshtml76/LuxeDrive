@@ -8,7 +8,7 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseSqlite("Data Source=luxedrive.db"));
 
-// Configure allowed origins from environment variable for local dev and production deploy
+// Read allowed frontend origins from environment variable
 var allowedOriginsRaw = Environment.GetEnvironmentVariable("ALLOWED_ORIGINS") ?? "http://localhost:3000";
 var allowedOrigins = allowedOriginsRaw
     .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
@@ -153,7 +153,7 @@ app.MapPost("/api/vehicles/{id:int}/option", async (int id, AppDbContext db) =>
     return Results.Ok(ToDto(entity, nowUtc));
 });
 
-// Public slot availability endpoint: returns booked timestamps without exposing client PII
+// Return booked slots without exposing client name or email
 app.MapGet("/api/vehicles/{id:int}/appointments", async (int id, AppDbContext db) =>
 {
     var exists = await db.Vehicles.AnyAsync(v => v.Id == id);

@@ -24,7 +24,12 @@ interface Appointment {
   status: "Pending" | "Confirmed";
 }
 
-const API_BASE_URL = "http://localhost:5299";
+const API_BASE_URL = (
+  process.env.NEXT_PUBLIC_API_URL ||
+  (process.env.NODE_ENV === "production"
+    ? "https://luxedrive-api.onrender.com"
+    : "http://localhost:5299")
+).replace(/\/+$/, "");
 
 function formatCountdown(totalSeconds: number): string {
   const safeSeconds = Math.max(0, totalSeconds);

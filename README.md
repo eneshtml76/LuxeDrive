@@ -17,7 +17,7 @@ Full-stack luxury vehicle showcase, 15-minute option hold system, and VIP appoin
 - **QA Sandbox (`/test`):** Endpoint verification screen for testing `201`, `400`, `409`, and option hold flows.
 
 ## Environment Variables
-- **Frontend:** `NEXT_PUBLIC_API_URL` (defaults to `http://localhost:5299`)
+- **Frontend:** `NEXT_PUBLIC_API_URL` (defaults to `http://localhost:5299` locally and `https://luxedrive-api.onrender.com` in production)
 - **Backend:** `ALLOWED_ORIGINS` (comma-separated origins, defaults to `http://localhost:3000`), optional `PORT`
 
 ## Local Setup
